@@ -8,7 +8,8 @@ import { createDocument, deleteDocument, mcpArguments, readDocument, restore, sa
 import { allowedFor, mcpFiles, projectRoot } from "./server/places.ts";
 import { readBytes } from "./server/files.ts";
 import { createSessionReader } from "./server/session.ts";
-import { createDoc, deleteDoc, inventory, listBackups, mcpChange, readDoc, restoreBackup, saveDoc, sessionContext } from "./shared/contract.ts";
+import { createTools, dtmCommand } from "./server/tools.ts";
+import { createDoc, deleteDoc, inventory, listBackups, mcpChange, readDoc, restoreBackup, saveDoc, sessionContext, toolAction, toolList } from "./shared/contract.ts";
 
 type Api = Parameters<Parameters<PluginServerContext["handle"]>[1]>[1]["paseo"];
 
@@ -117,5 +118,29 @@ export default function contribute(server: PluginServerContext) {
   );
   const session = createSessionReader();
   server.handle(sessionContext, ({ agent }, { paseo }) => session(paseo, agent));
+  const dtm = dtmCommand();
+  // 失敗した dtm は終了コード1でも JSON を返すので、出力があればそれを読む。
+  const tools = createTools(
+    dtm &&
+      (async (args, timeout) => {
+        const [exe, ...rest] = dtm;
+        try {
+          return String((await execCommand(exe, [...rest, ...args], { timeout, maxBuffer: 8 * 1024 * 1024 })).stdout);
+        } catch (e) {
+          const out = String((e as { stdout?: unknown }).stdout ?? "");
+          if (out.trim()) return out;
+          throw Error("DTM を実行できませんでした");
+        }
+      }),
+    async (folder) => {
+      // 名前と PID だけを返す。コマンドラインは秘密値を含み得る。
+      if (!/^[A-Za-z]:\\[^\\]+\\/.test(folder + "\\")) return [];
+      const script = "Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($env:PASEO_DEVENV_FOLDER + '\\', 'OrdinalIgnoreCase') } | ForEach-Object { $_.Name + '(' + $_.ProcessId + ')' }";
+      const { stdout } = await execCommand("pwsh", ["-NoProfile", "-Command", script], { timeout: 20000, env: { ...process.env, PASEO_DEVENV_FOLDER: folder } });
+      return String(stdout).split(/\r?\n/).filter(Boolean).slice(0, 10);
+    },
+  );
+  server.handle(toolList, () => tools.list());
+  server.handle(toolAction, (input) => tools.start(input));
   return () => {};
 }

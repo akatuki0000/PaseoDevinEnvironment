@@ -84,4 +84,61 @@ if (devinSession) {
   assert.equal(countUses([{ type: "tool_call", name: "Invoked skill a:b", callId: "1" }, { type: "tool_call", name: "Invoked skill a:b", callId: "1" }])("skill", "b"), 1);
   console.log("PASS session id and use counts");
 }
+{
+  const { createTools, dtmCommand } = await import("../server/tools.ts");
+  const item = (id, name, extra) => ({ id, name, kind: "CliTool", status: "s", current: "1.0", prepared: null, candidate: "2.0", pinned: null, provider: "github:o/r", installRoot: "C:\\x\\y", lastError: null, ...extra });
+  const list = [item("a", "tool"), item("b", "npx", { provider: "pkg:npx" }), item("c", "dtm"), item("d", "pinned", { pinned: "1.0" })];
+  const calls = [];
+  let answer = { ok: true, message: "done" };
+  const fake = createTools(async (args) => {
+    if (args[0] === "list") return JSON.stringify(list);
+    if (args[0] === "generations") return JSON.stringify([{ generationId: "0.9-g", version: "0.9", appliedAt: "2026-01-01" }, { generationId: "3.0-g", version: "3.0", appliedAt: null }]);
+    calls.push(args.join(" "));
+    return JSON.stringify(answer);
+  }, async () => ["x.exe(1)"]);
+  const rows = (await fake.list()).tools;
+  assert.deepEqual(rows.map((r) => r.method), ["managed", "delegated", "self", "managed"]);
+  assert.deepEqual(rows[0].other, { generation: "0.9-g", version: "0.9" });
+  const go = async (id, action, target = "", current = "1.0") => { await fake.start({ id, action, current, target }); await new Promise((r) => setTimeout(r, 10)); };
+  await assert.rejects(go("a", "prepare", "9.9"), /実行できない/);
+  await assert.rejects(go("a", "prepare", "2.0", "0.1"), /状態が変わりました/);
+  await assert.rejects(go("a", "apply", "2.0"), /実行できない/);
+  await assert.rejects(go("a", "sync"), /実行できない/);
+  await assert.rejects(go("b", "prepare", "2.0"), /実行できない/);
+  await assert.rejects(go("b", "pin"), /実行できない/);
+  await assert.rejects(go("c", "prepare", "2.0"), /実行できない/);
+  await assert.rejects(go("d", "prepare", "2.0"), /実行できない/);
+  await assert.rejects(go("z", "check"), /見つかりません/);
+  assert.equal(calls.length, 0);
+  await go("a", "prepare", "2.0");
+  await go("a", "rollback", "0.9-g");
+  await go("a", "pin");
+  await go("d", "unpin");
+  await go("b", "sync");
+  assert.deepEqual(calls, ["prepare a --json", "rollback a 0.9-g --json", "pin a 1.0 --json", "pin d --clear --json", "pm-sync b --json"]);
+  answer = { ok: false, error: "token=abc123secret failed" };
+  await go("a", "rollback", "0.9-g");
+  const job = (await fake.list()).job;
+  assert.equal(job.ok, false);
+  assert.match(job.message, /x\.exe\(1\)/);
+  assert.doesNotMatch(job.message, /abc123secret/);
+  assert.deepEqual(await createTools(null, async () => []).list(), { available: false, tools: [], job: null });
+  let finish, reads = 0;
+  const slow = createTools(async (args) => {
+    if (args[0] === "list") return (reads++, JSON.stringify(list));
+    if (args[0] === "generations") return "[]";
+    return new Promise((r) => (finish = () => r(JSON.stringify({ ok: true, message: "done" }))));
+  }, async () => []);
+  await slow.start({ id: "a", action: "check", current: "1.0", target: "" });
+  const during = await slow.list();
+  assert.equal(during.job.running, true);
+  assert.equal(during.tools.length, 4);
+  assert.equal(reads, 1);
+  finish();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal((await slow.list()).job.ok, true);
+  assert.equal(reads, 2);
+  assert.equal(dtmCommand({ LOCALAPPDATA: tmp }), null);
+  console.log("PASS tools: allowed actions, stale view, redacted failure");
+}
 rmSync(tmp, { recursive: true, force: true });

@@ -89,3 +89,25 @@ export const sessionContext = defineRpc({
     mcp: z.array(z.object({ name: z.string(), state: z.string(), uses: z.number() })),
   }),
 });
+const action = z.enum(["check", "prepare", "apply", "cancel", "pin", "unpin", "rollback", "sync"]);
+export const toolList = defineRpc({
+  name: "env.tools",
+  input: z.object({}),
+  output: z.object({
+    available: z.boolean(),
+    tools: z.array(
+      z.object({
+        id: z.string(), name: z.string(), kind: z.string(), method: z.enum(["managed", "delegated", "self"]),
+        status: z.string(), current: z.string(), prepared: z.string(), candidate: z.string(), pinned: z.string(),
+        lastChecked: z.string(), lastError: z.string(), source: z.string(), folder: z.string(),
+        other: z.object({ generation: z.string(), version: z.string() }).nullable(),
+      }),
+    ),
+    job: z.object({ id: z.string(), action, running: z.boolean(), ok: z.boolean(), message: z.string() }).nullable(),
+  }),
+});
+export const toolAction = defineRpc({
+  name: "env.tool",
+  input: z.object({ id: z.string().regex(/^[0-9a-f]{32}$/), action, current: z.string().max(200), target: z.string().max(200) }),
+  output: z.object({ started: z.boolean() }),
+});
