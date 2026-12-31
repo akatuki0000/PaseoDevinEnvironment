@@ -3,7 +3,7 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { useCallback, useEffect, useState } from "react";
 import { Text, TextInput, View } from "react-native";
 import { toolAction, toolAdd, toolList } from "../shared/contract.ts";
-import { Button, Card, Line } from "./parts.tsx";
+import { Badge, Button, Card, Input, Line, Notice, type Tone } from "./parts.tsx";
 
 type List = RpcOutput<typeof toolList>;
 type Tool = List["tools"][number];
@@ -57,10 +57,7 @@ export function ToolsTab({ theme }: { theme: any }) {
     }
     await load();
   }
-  const input = (value: string, onChange: (v: string) => void, placeholder: string) => (
-    <TextInput value={value} onChangeText={(v) => { setAsked(""); onChange(v); }} placeholder={placeholder} placeholderTextColor={c.foregroundMuted} accessibilityLabel={placeholder} autoCapitalize="none" autoCorrect={false}
-      style={{ color: c.foreground, borderWidth: 1, borderColor: c.surface2, borderRadius: 6, padding: 8, fontSize: 13 }} />
-  );
+  const input = (value: string, onChange: (v: string) => void, placeholder: string) => <Input theme={theme} value={value} onChange={(v) => { setAsked(""); onChange(v); }} placeholder={placeholder} />;
   function removal(t: Tool) {
     if (t.method === "self") return [];
     if (t.launchers.length)
@@ -88,42 +85,52 @@ export function ToolsTab({ theme }: { theme: any }) {
     return [...out, ...removal(t)];
   }
 
+  // 版の状況を色と短い言葉にする。
+  function state(t: Tool): { tone: Tone; icon: string; label: string } {
+    if (t.lastError) return { tone: "danger", icon: "CircleX", label: "エラー" };
+    if (t.prepared) return { tone: "accent", icon: "Download", label: "適用待ち " + t.prepared };
+    if (t.candidate && t.candidate !== t.current) return { tone: "warning", icon: "CircleArrowUp", label: "更新あり " + t.candidate };
+    const label = t.status || "未確認";
+    return t.lastChecked && label !== "未確認" ? { tone: "success", icon: "CircleCheck", label } : { tone: "muted", icon: "CircleDashed", label };
+  }
+  const PRIMARY: Action[] = ["prepare", "apply", "sync"];
+  const ICON: Record<Action, string> = { check: "RefreshCw", prepare: "Download", apply: "Check", cancel: "X", pin: "Pin", unpin: "PinOff", rollback: "Undo2", sync: "Download", unregister: "Trash2", unmanage: "Unlink" };
   if (!data) return <Text style={small}>{notice || "読み込み中…"}</Text>;
   if (!data.available) return <Text style={small}>Devin Tool Manager (DTM) がこの環境にないため、ツールの更新は使えません。</Text>;
   const job = data.job;
   return (
     <View style={{ gap: 8 }}>
       <Line>
-        <Button theme={theme} disabled={running} label="一覧を更新" onPress={() => { setNotice(""); void load(); }} />
+        <Button theme={theme} icon="RefreshCw" disabled={running} label="一覧を更新" onPress={() => { setNotice(""); void load(); }} />
       </Line>
-      {!!notice && <Text selectable style={{ color: c.statusDanger, fontSize: 13 }}>{notice}</Text>}
+      {!!notice && <Notice theme={theme} tone="danger" text={notice} />}
       {job && (
-        <Text selectable style={{ color: job.running || job.ok ? c.foreground : c.statusDanger, fontSize: 13 }}>
-          {/* 一覧から外した項目は名前が残らない。 */}
-          {[data.tools.find((t) => t.id === job.id)?.name, job.running ? "実行中…" : job.message || (job.ok ? "完了しました" : "失敗しました")].filter(Boolean).join(": ")}
-        </Text>
+        // 一覧から外した項目は名前が残らない。
+        <Notice theme={theme} tone={job.running ? "accent" : job.ok ? "success" : "danger"}
+          text={[data.tools.find((t) => t.id === job.id)?.name, job.running ? "実行中…" : job.message || (job.ok ? "完了しました" : "失敗しました")].filter(Boolean).join(": ")} />
       )}
       {data.tools.map((t) => (
-        <Card key={t.id} theme={theme} title={t.name + "  " + (t.current || "版不明") + (t.pinned ? "  固定中: " + t.pinned : "")}
-          detail={[t.status, METHOD[t.method], t.candidate && t.candidate !== t.current ? "候補: " + t.candidate : "", t.lastChecked ? "確認: " + new Date(t.lastChecked).toLocaleString() : "", t.lastError ? "エラー: " + t.lastError : ""].filter(Boolean).join("\n")}>
+        <Card key={t.id} theme={theme} icon="Package" tone={state(t).tone} title={t.name + "  " + (t.current || "版不明")}
+          badges={<>{!!t.pinned && <Badge theme={theme} tone="accent" icon="Pin" label={"固定 " + t.pinned} />}<Badge theme={theme} {...state(t)} /></>}
+          detail={[METHOD[t.method], t.lastChecked ? "確認: " + new Date(t.lastChecked).toLocaleString() : "", t.lastError ? "エラー: " + t.lastError : ""].filter(Boolean).join("\n")}>
           <Line>
             {choices(t).map((x) => {
               const key = t.id + " " + x.action + " " + x.target;
               return (
-                <Button key={x.action + x.target} theme={theme} disabled={running} active={asked === key} label={asked === key ? "確定: " + x.label : x.label}
+                <Button key={x.action + x.target} theme={theme} icon={ICON[x.action]} variant={PRIMARY.includes(x.action) ? "primary" : x.action === "unregister" ? "danger" : undefined} disabled={running} active={asked === key} label={asked === key ? "確定: " + x.label : x.label}
                   onPress={() => (!x.explain || asked === key ? void run(t, x.action, x.target) : setAsked(key))} />
               );
             })}
           </Line>
-          {choices(t).map((x) => (asked === t.id + " " + x.action + " " + x.target ? <Text key={x.action + x.target} selectable style={{ color: c.foreground, fontSize: 12 }}>{x.explain}</Text> : null))}
+          {choices(t).map((x) => (asked === t.id + " " + x.action + " " + x.target ? <Notice key={x.action + x.target} theme={theme} tone="warning" text={x.explain ?? ""} /> : null))}
         </Card>
       ))}
-      <Card theme={theme} title="DTM の一覧に追加" detail="ダウンロードはせず、Devin の設定も変えません。MCP は、先に「MCP」で Devin に登録した名前を指定します。">
+      <Card theme={theme} icon="Plus" title="DTM の一覧に追加" detail="ダウンロードはせず、Devin の設定も変えません。MCP は、先に「MCP」で Devin に登録した名前を指定します。">
         {input(name, setName, "名前")}
         {input(path, setPath, "実行ファイルの絶対パス（CLI ツールの場合）")}
         <Line>
-          <Button theme={theme} disabled={running || !name.trim() || !path.trim()} label="CLI ツールを追加" onPress={() => void register("cli")} />
-          <Button theme={theme} disabled={running || !name.trim()} label="MCP を追加" onPress={() => void register("mcp")} />
+          <Button theme={theme} icon="Terminal" disabled={running || !name.trim() || !path.trim()} label="CLI ツールを追加" onPress={() => void register("cli")} />
+          <Button theme={theme} icon="Plug" disabled={running || !name.trim()} label="MCP を追加" onPress={() => void register("mcp")} />
         </Line>
       </Card>
     </View>
