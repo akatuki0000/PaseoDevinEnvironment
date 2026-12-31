@@ -56,8 +56,11 @@ export function ToolsTab({ theme }: { theme: any }) {
       out.push({ action: "cancel", label: "予約を取消", target: "" });
     }
     out.push(t.pinned ? { action: "unpin", label: "固定を解除", target: "" } : { action: "pin", label: "版を固定", target: "" });
-    if (t.other)
-      out.push({ action: "rollback", label: t.other.version + " に切り替える", target: t.other.generation, explain: "版: " + t.current + " → " + t.other.version + "\n変わる場所: " + t.folder });
+    if (t.other) {
+      // DTM に登録した時の版は、番号が分からないことがある。
+      const version = t.other.version === "unknown" ? "登録時の版" : t.other.version;
+      out.push({ action: "rollback", label: version + " に切り替える", target: t.other.generation, explain: "版: " + t.current + " → " + version + "\n変わる場所: " + t.folder });
+    }
     return out;
   }
 
