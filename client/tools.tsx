@@ -1,8 +1,8 @@
 import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
 import { useCallback, useEffect, useState } from "react";
-import { Text, View } from "react-native";
-import { toolAction, toolList } from "../shared/contract.ts";
+import { Text, TextInput, View } from "react-native";
+import { toolAction, toolAdd, toolList } from "../shared/contract.ts";
 import { Button, Card, Line } from "./parts.tsx";
 
 type List = RpcOutput<typeof toolList>;
@@ -12,7 +12,9 @@ const METHOD = { managed: "DTM が版を管理", delegated: "npx・uv に更新�
 
 export function ToolsTab({ theme }: { theme: any }) {
   const c = theme.colors;
-  const list = useRpc(toolList), act = useRpc(toolAction);
+  const list = useRpc(toolList), act = useRpc(toolAction), add = useRpc(toolAdd);
+  const [name, setName] = useState("");
+  const [path, setPath] = useState("");
   const [data, setData] = useState<List>();
   const [notice, setNotice] = useState("");
   // 確認を待っている操作。説明を読んで、同じボタンをもう一度押すと実行する。
@@ -43,12 +45,34 @@ export function ToolsTab({ theme }: { theme: any }) {
     }
     await load();
   }
+  async function register(kind: "cli" | "mcp") {
+    setAsked("");
+    setNotice("");
+    try {
+      await add({ kind, name: name.trim(), path: path.trim() });
+      setName("");
+      setPath("");
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : "登録できませんでした");
+    }
+    await load();
+  }
+  const input = (value: string, onChange: (v: string) => void, placeholder: string) => (
+    <TextInput value={value} onChangeText={(v) => { setAsked(""); onChange(v); }} placeholder={placeholder} placeholderTextColor={c.foregroundMuted} accessibilityLabel={placeholder} autoCapitalize="none" autoCorrect={false}
+      style={{ color: c.foreground, borderWidth: 1, borderColor: c.surface2, borderRadius: 6, padding: 8, fontSize: 13 }} />
+  );
+  function removal(t: Tool) {
+    if (t.method === "self") return [];
+    if (t.launchers.length)
+      return t.launchers.map((server) => ({ action: "unmanage" as Action, label: server + " の管理を解除", target: server, explain: "Devin の MCP 設定を、DTM が書き換える前の起動方法に戻します。直前の内容は「控え」に残します。" }));
+    return [{ action: "unregister" as Action, label: "DTM の一覧から外す", target: "", explain: "DTM の更新管理と版の記録を削除します。実ファイルと Devin の設定は残り、ツールはそのまま使えます。版の切り替えはできなくなります。" }];
+  }
   function choices(t: Tool) {
     const out: { action: Action; label: string; target: string; explain?: string }[] = [{ action: "check", label: "更新を確認", target: "" }];
     const from = t.source ? "取得元: " + t.source + "\n" : "";
     if (t.method === "delegated")
       out.push({ action: "sync", label: "更新する", target: "", explain: from + "パッケージマネージャに最新版の取得を任せます。ネットワークから取得して実行する可能性があります。前の版には戻せません。" });
-    if (t.method !== "managed") return out;
+    if (t.method !== "managed") return [...out, ...removal(t)];
     if (t.candidate && t.candidate !== t.current && !t.prepared && !t.pinned)
       out.push({ action: "prepare", label: t.candidate + " を準備", target: t.candidate, explain: from + "新しい版を取得して確認します（取得元によってはビルドも実行します）。今の版はまだ変わりません。" });
     if (t.prepared) {
@@ -61,7 +85,7 @@ export function ToolsTab({ theme }: { theme: any }) {
       const version = t.other.version === "unknown" ? "登録時の版" : t.other.version;
       out.push({ action: "rollback", label: version + " に切り替える", target: t.other.generation, explain: "版: " + t.current + " → " + version + "\n変わる場所: " + t.folder });
     }
-    return out;
+    return [...out, ...removal(t)];
   }
 
   if (!data) return <Text style={small}>{notice || "読み込み中…"}</Text>;
@@ -75,7 +99,8 @@ export function ToolsTab({ theme }: { theme: any }) {
       {!!notice && <Text selectable style={{ color: c.statusDanger, fontSize: 13 }}>{notice}</Text>}
       {job && (
         <Text selectable style={{ color: job.running || job.ok ? c.foreground : c.statusDanger, fontSize: 13 }}>
-          {(data.tools.find((t) => t.id === job.id)?.name ?? "") + ": " + (job.running ? "実行中…" : job.message || (job.ok ? "完了しました" : "失敗しました"))}
+          {/* 一覧から外した項目は名前が残らない。 */}
+          {[data.tools.find((t) => t.id === job.id)?.name, job.running ? "実行中…" : job.message || (job.ok ? "完了しました" : "失敗しました")].filter(Boolean).join(": ")}
         </Text>
       )}
       {data.tools.map((t) => (
@@ -83,16 +108,24 @@ export function ToolsTab({ theme }: { theme: any }) {
           detail={[t.status, METHOD[t.method], t.candidate && t.candidate !== t.current ? "候補: " + t.candidate : "", t.lastChecked ? "確認: " + new Date(t.lastChecked).toLocaleString() : "", t.lastError ? "エラー: " + t.lastError : ""].filter(Boolean).join("\n")}>
           <Line>
             {choices(t).map((x) => {
-              const key = t.id + " " + x.action;
+              const key = t.id + " " + x.action + " " + x.target;
               return (
-                <Button key={x.action} theme={theme} disabled={running} active={asked === key} label={asked === key ? "確定: " + x.label : x.label}
+                <Button key={x.action + x.target} theme={theme} disabled={running} active={asked === key} label={asked === key ? "確定: " + x.label : x.label}
                   onPress={() => (!x.explain || asked === key ? void run(t, x.action, x.target) : setAsked(key))} />
               );
             })}
           </Line>
-          {choices(t).map((x) => (asked === t.id + " " + x.action ? <Text key={x.action} selectable style={{ color: c.foreground, fontSize: 12 }}>{x.explain}</Text> : null))}
+          {choices(t).map((x) => (asked === t.id + " " + x.action + " " + x.target ? <Text key={x.action + x.target} selectable style={{ color: c.foreground, fontSize: 12 }}>{x.explain}</Text> : null))}
         </Card>
       ))}
+      <Card theme={theme} title="DTM の一覧に追加" detail="ダウンロードはせず、Devin の設定も変えません。MCP は、先に「MCP」で Devin に登録した名前を指定します。">
+        {input(name, setName, "名前")}
+        {input(path, setPath, "実行ファイルの絶対パス（CLI ツールの場合）")}
+        <Line>
+          <Button theme={theme} disabled={running || !name.trim() || !path.trim()} label="CLI ツールを追加" onPress={() => void register("cli")} />
+          <Button theme={theme} disabled={running || !name.trim()} label="MCP を追加" onPress={() => void register("mcp")} />
+        </Line>
+      </Card>
     </View>
   );
 }

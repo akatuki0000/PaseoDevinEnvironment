@@ -8,8 +8,9 @@ import { createDocument, deleteDocument, mcpArguments, readDocument, restore, sa
 import { allowedFor, mcpFiles, projectRoot } from "./server/places.ts";
 import { readBytes } from "./server/files.ts";
 import { createSessionReader } from "./server/session.ts";
+import { createPlugins } from "./server/plugins.ts";
 import { createTools, dtmCommand } from "./server/tools.ts";
-import { createDoc, deleteDoc, inventory, listBackups, mcpChange, readDoc, restoreBackup, saveDoc, sessionContext, toolAction, toolList } from "./shared/contract.ts";
+import { createDoc, deleteDoc, inventory, listBackups, mcpChange, readDoc, restoreBackup, saveDoc, sessionContext, pluginInfo, pluginList, pluginRun, toolAction, toolAdd, toolList } from "./shared/contract.ts";
 
 type Api = Parameters<Parameters<PluginServerContext["handle"]>[1]>[1]["paseo"];
 
@@ -86,6 +87,8 @@ export default function contribute(server: PluginServerContext) {
       const t = await target(paseo, input.workspace);
       if (input.scope !== "user" && !t.root) throw Error("プロジェクトを選んでください");
       const args = mcpArguments(input);
+      // DTM が起動方法を書き換えた登録を消すと、DTM 側に戻せない記録が残る。
+      if (input.action === "remove" && input.scope === "user" && (await tools.launcherNames()).includes(input.name)) throw Error("DTM が起動方法を管理しています。「ツール」で管理を解除してから登録解除してください");
       const file = mcpFiles(t.root)[input.scope];
       const before = await readBytes(file);
       if (before) await backups().keep(file, before, "MCP " + input.action + " " + input.name);
@@ -139,8 +142,26 @@ export default function contribute(server: PluginServerContext) {
       const { stdout } = await execCommand("pwsh", ["-NoProfile", "-Command", script], { timeout: 20000, env: { ...process.env, PASEO_DEVENV_FOLDER: folder } });
       return String(stdout).split(/\r?\n/).filter(Boolean).slice(0, 10);
     },
+    async (file, why) => {
+      const before = await readBytes(file);
+      if (before) await backups().keep(file, before, why);
+    },
   );
   server.handle(toolList, () => tools.list());
   server.handle(toolAction, (input) => tools.start(input));
+  server.handle(toolAdd, (input) => serial(() => tools.add(input)));
+  const plugins = createPlugins(async (args, timeout) => {
+    const [exe, ...rest] = await command();
+    try {
+      const r = await execCommand(exe, [...rest, ...args, "--process-model", "in-process"], { cwd: homedir(), timeout, maxBuffer: 8 * 1024 * 1024 });
+      return { ok: true, out: String(r.stdout) + String(r.stderr) };
+    } catch (e) {
+      const x = e as { stdout?: unknown; stderr?: unknown };
+      return { ok: false, out: String(x.stdout ?? "") + String(x.stderr ?? "") };
+    }
+  });
+  server.handle(pluginList, () => plugins.list());
+  server.handle(pluginInfo, ({ name }) => plugins.info(name));
+  server.handle(pluginRun, (input) => plugins.start(input));
   return () => {};
 }

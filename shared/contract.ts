@@ -89,7 +89,7 @@ export const sessionContext = defineRpc({
     mcp: z.array(z.object({ name: z.string(), state: z.string(), uses: z.number() })),
   }),
 });
-const action = z.enum(["check", "prepare", "apply", "cancel", "pin", "unpin", "rollback", "sync"]);
+const action = z.enum(["check", "prepare", "apply", "cancel", "pin", "unpin", "rollback", "sync", "unregister", "unmanage"]);
 export const toolList = defineRpc({
   name: "env.tools",
   input: z.object({}),
@@ -101,6 +101,7 @@ export const toolList = defineRpc({
         status: z.string(), current: z.string(), prepared: z.string(), candidate: z.string(), pinned: z.string(),
         lastChecked: z.string(), lastError: z.string(), source: z.string(), folder: z.string(),
         other: z.object({ generation: z.string(), version: z.string() }).nullable(),
+        launchers: z.array(z.string()),
       }),
     ),
     job: z.object({ id: z.string(), action, running: z.boolean(), ok: z.boolean(), message: z.string() }).nullable(),
@@ -111,3 +112,16 @@ export const toolAction = defineRpc({
   input: z.object({ id: z.string().regex(/^[0-9a-f]{32}$/), action, current: z.string().max(200), target: z.string().max(200) }),
   output: z.object({ started: z.boolean() }),
 });
+export const toolAdd = defineRpc({
+  name: "env.tool.add",
+  input: z.object({ kind: z.enum(["cli", "mcp"]), name: serverName, path: z.string().max(1000) }),
+  output: z.object({ message: z.string() }),
+});
+const pluginAction = z.enum(["install", "update", "remove"]);
+export const pluginList = defineRpc({
+  name: "env.plugins",
+  input: z.object({}),
+  output: z.object({ out: z.string(), job: z.object({ action: pluginAction, target: z.string(), running: z.boolean(), ok: z.boolean(), message: z.string() }).nullable() }),
+});
+export const pluginInfo = defineRpc({ name: "env.plugin.info", input: z.object({ name: z.string().max(200) }), output: z.object({ out: z.string() }) });
+export const pluginRun = defineRpc({ name: "env.plugin", input: z.object({ action: pluginAction, target: z.string().max(1000) }), output: z.object({ started: z.boolean() }) });

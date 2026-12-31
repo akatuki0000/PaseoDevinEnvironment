@@ -85,12 +85,32 @@ if (devinSession) {
   console.log("PASS session id and use counts");
 }
 {
+  const { createPlugins, validSource } = await import("../server/plugins.ts");
+  for (const ok of ["owner/repo", "owner/repo#plugins/x", "https://github.com/o/r.git", "git@github.com:o/r.git", join(tmp, "plug")]) assert.ok(validSource(ok), ok);
+  for (const bad of ["", "-y", "name", "https://user:pw@host/r.git", "\\\\server\\share\\p", "owner/repo\n-y", "file.txt", "http://host/r"]) assert.ok(!validSource(bad), bad);
+  const calls = [];
+  const plugins = createPlugins(async (args) => (calls.push(args.join(" ")), { ok: true, out: "\x1b[32mtoken=abc123secret\x1b[0m done" }));
+  const step = async (action, target) => { plugins.start({ action, target }); await new Promise((r) => setTimeout(r, 10)); };
+  assert.throws(() => plugins.start({ action: "install", target: "-y" }), /取得元/);
+  assert.throws(() => plugins.start({ action: "remove", target: "--force" }), /名前/);
+  await assert.rejects(plugins.info("-x"), /名前/);
+  await step("install", "owner/repo");
+  await step("update", "demo");
+  await step("remove", "demo");
+  assert.deepEqual(calls, ["plugins install --local --yes owner/repo", "plugins update demo", "plugins remove --local demo"]);
+  const listed = await plugins.list();
+  assert.doesNotMatch(listed.out + listed.job.message, /abc123secret|\x1b/);
+  console.log("PASS plugins: sources, local only, no force, redacted");
+}
+{
   const { createTools, dtmCommand } = await import("../server/tools.ts");
   const item = (id, name, extra) => ({ id, name, kind: "CliTool", status: "s", current: "1.0", prepared: null, candidate: "2.0", pinned: null, provider: "github:o/r", installRoot: "C:\\x\\y", lastError: null, ...extra });
   const list = [item("a", "tool"), item("b", "npx", { provider: "pkg:npx" }), item("c", "dtm"), item("d", "pinned", { pinned: "1.0" })];
   const calls = [];
   let answer = { ok: true, message: "done" };
+  let managed = [];
   const fake = createTools(async (args) => {
+    if (args[0] === "managed") return JSON.stringify(managed);
     if (args[0] === "list") return JSON.stringify(list);
     if (args[0] === "generations") return JSON.stringify([{ generationId: "0.9-g", version: "0.9", appliedAt: "2026-01-01" }, { generationId: "3.0-g", version: "3.0", appliedAt: null }]);
     calls.push(args.join(" "));
@@ -125,6 +145,7 @@ if (devinSession) {
   assert.deepEqual(await createTools(null, async () => []).list(), { available: false, tools: [], job: null });
   let finish, reads = 0;
   const slow = createTools(async (args) => {
+    if (args[0] === "managed") return "[]";
     if (args[0] === "list") return (reads++, JSON.stringify(list));
     if (args[0] === "generations") return "[]";
     return new Promise((r) => (finish = () => r(JSON.stringify({ ok: true, message: "done" }))));
@@ -139,6 +160,33 @@ if (devinSession) {
   assert.equal((await slow.list()).job.ok, true);
   assert.equal(reads, 2);
   assert.equal(dtmCommand({ LOCALAPPDATA: tmp }), null);
-  console.log("PASS tools: allowed actions, stale view, redacted failure");
+  // 導入と削除
+  answer = { ok: true, message: "done" };
+  calls.length = 0;
+  const kept = [];
+  const reg = createTools(async (args) => {
+    if (args[0] === "managed") return JSON.stringify(managed);
+    if (args[0] === "list") return JSON.stringify(list);
+    if (args[0] === "generations") return "[]";
+    calls.push(args.join(" "));
+    return JSON.stringify(answer);
+  }, async () => [], async (file) => kept.push(file));
+  const step = async (id, action, target = "") => { await reg.start({ id, action, current: "1.0", target }); await new Promise((r) => setTimeout(r, 10)); };
+  managed = [{ installationId: "a", serverName: "srv", configPath: "cfg.json" }];
+  await assert.rejects(step("a", "unregister"), /実行できない/);
+  await assert.rejects(step("c", "unregister"), /実行できない/);
+  await assert.rejects(step("a", "unmanage", "other"), /実行できない/);
+  assert.equal(calls.length, 0);
+  await step("a", "unmanage", "srv");
+  managed = [];
+  await step("a", "unregister");
+  assert.deepEqual(calls, ["unmanage srv --config cfg.json --json", "remove a --json"]);
+  assert.deepEqual(kept, ["cfg.json"]);
+  await assert.rejects(reg.add({ kind: "cli", name: "x", path: "relative.exe" }), /絶対パス/);
+  await assert.rejects(reg.add({ kind: "cli", name: "x", path: tmp }), /絶対パス/);
+  await reg.add({ kind: "cli", name: "x", path: join(root, "AGENTS.md") });
+  await reg.add({ kind: "mcp", name: "srv", path: "" });
+  assert.deepEqual(calls.slice(2), [`add-cli x ${join(root, "AGENTS.md")} --json`, "register-mcp srv --json"]);
+  console.log("PASS tools: allowed actions, stale view, redacted failure, register and remove");
 }
 rmSync(tmp, { recursive: true, force: true });

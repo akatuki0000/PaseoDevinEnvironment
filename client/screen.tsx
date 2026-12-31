@@ -3,9 +3,10 @@ import { useCallback, useEffect, useState } from "react";
 import { ScrollView, Text, TextInput, View } from "react-native";
 import { createDoc, deleteDoc, inventory, listBackups, mcpChange, readDoc, restoreBackup, saveDoc } from "../shared/contract.ts";
 import { Button, Card, changedLines, Line } from "./parts.tsx";
+import { PluginsTab } from "./plugins.tsx";
 import { ToolsTab } from "./tools.tsx";
 
-const TABS = [["rules", "ルール"], ["skills", "スキル"], ["mcp", "MCP"], ["hooks", "Hooks"], ["tools", "ツール"], ["check", "診断"], ["backups", "控え"]] as const;
+const TABS = [["rules", "ルール"], ["skills", "スキル"], ["mcp", "MCP"], ["hooks", "Hooks"], ["tools", "ツール"], ["plugins", "プラグイン"], ["check", "診断"], ["backups", "控え"]] as const;
 type Tab = (typeof TABS)[number][0];
 type Doc = { key: string; path: string; content: string; hash: string; editable: boolean; draft: string };
 const message = (e: unknown) => (e instanceof Error ? e.message : "操作できませんでした");
@@ -155,6 +156,7 @@ export function EnvironmentScreen({ theme }: PluginScreenProps) {
     if (doc) return editor(doc);
     // ツールはプロジェクトに依存しないので、一覧の読込みを待たない。
     if (tab === "tools") return <ToolsTab theme={theme} />;
+    if (tab === "plugins") return <PluginsTab theme={theme} />;
     if (!data) return <Text style={small}>{busy ? "読み込み中…" : "読み込めませんでした"}</Text>;
     if (tab === "rules") return documents("rule", data.rules);
     if (tab === "skills") return documents("skill", data.skills);

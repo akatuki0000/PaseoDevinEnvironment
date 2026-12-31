@@ -1,11 +1,11 @@
 // Devin Tool Manager (DTM) の一覧と操作。台帳と MCP 設定は直接読み書きせず、dtm のコマンドだけを使う。
-import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, statSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
 import { hideSecrets } from "../shared/redact.ts";
 
 export type Run = (args: string[], timeout: number) => Promise<string>;
 export type Processes = (folder: string) => Promise<string[]>;
-export type Action = "check" | "prepare" | "apply" | "cancel" | "pin" | "unpin" | "rollback" | "sync";
+export type Action = "check" | "prepare" | "apply" | "cancel" | "pin" | "unpin" | "rollback" | "sync" | "unregister" | "unmanage";
 export type ActionInput = { id: string; action: Action; current: string; target: string };
 export type Job = { id: string; action: Action; running: boolean; ok: boolean; message: string };
 
@@ -32,12 +32,20 @@ async function json(run: Run, args: string[], timeout = 60_000): Promise<any> {
 // dtm 自身の更新は実行中の exe を置き換えるので扱わない。pkg: は npx や uv に任せる項目で、DTM に世代がない。
 const methodOf = (t: any) => (t.name === "dtm" ? "self" : text(t.provider).startsWith("pkg:") ? "delegated" : "managed");
 
-export function createTools(run: Run | null, processes: Processes) {
+// keep は、書き換わる設定ファイルの控えを取る。
+export function createTools(run: Run | null, processes: Processes, keep: (file: string, why: string) => Promise<void> = async () => {}) {
   let job: Job | null = null;
   let last: Awaited<ReturnType<typeof rows>> = [];
+  // DTM が起動方法を書き換えた MCP。
+  async function launchers(): Promise<{ installationId: string; serverName: string; configPath: string }[]> {
+    const all = await json(run!, ["managed"]);
+    if (!Array.isArray(all)) throw Error("DTM の応答を読めませんでした");
+    return all.map((m: any) => ({ installationId: text(m.installationId), serverName: text(m.serverName), configPath: text(m.configPath) }));
+  }
   async function rows() {
     const list = await json(run!, ["list"]);
     if (!Array.isArray(list)) throw Error("DTM の応答を読めませんでした");
+    const managed = await launchers();
     return Promise.all(
       list.map(async (t: any) => {
         const method = methodOf(t);
@@ -53,6 +61,7 @@ export function createTools(run: Run | null, processes: Processes) {
           id: text(t.id), name: text(t.name), kind: text(t.kind), method: method as "self" | "delegated" | "managed",
           status: clean(t.status), current: text(t.current), prepared: text(t.prepared), candidate: text(t.candidate), pinned: text(t.pinned),
           lastChecked: text(t.lastChecked), lastError: clean(t.lastError), source: clean(t.provider), folder: text(t.installRoot), other,
+          launchers: managed.filter((m) => m.installationId === t.id).map((m) => m.serverName),
         };
       }),
     );
@@ -60,6 +69,15 @@ export function createTools(run: Run | null, processes: Processes) {
   function command(row: Awaited<ReturnType<typeof rows>>[number], { action, target }: ActionInput): string[] {
     const no = () => Error("この項目では実行できない操作です");
     if (action === "check") return ["check", row.id];
+    if (action === "unmanage") {
+      if (!row.launchers.includes(target) || !/^[^-]/.test(target)) throw no();
+      return ["unmanage", target];
+    }
+    if (action === "unregister") {
+      // 起動方法を書き換えたままの項目は、先に管理解除する。--force は使わない。
+      if (row.method === "self" || row.launchers.length) throw no();
+      return ["remove", row.id];
+    }
     if (action === "sync") {
       if (row.method !== "delegated") throw no();
       return ["pm-sync", row.id];
@@ -76,6 +94,13 @@ export function createTools(run: Run | null, processes: Processes) {
   async function perform(args: string[], input: ActionInput, folder: string) {
     try {
       const slow = input.action === "prepare" || input.action === "sync";
+      if (input.action === "unmanage") {
+        // dtm は指定がないと既定の設定ファイルしか見ないので、管理した時の場所を渡す。
+        const m = (await launchers()).find((x) => x.installationId === input.id && x.serverName === input.target);
+        if (!m) throw Error("管理の記録がありません");
+        await keep(m.configPath, "DTM 管理解除 " + input.target);
+        args = [...args, "--config", m.configPath];
+      }
       const result = await json(run!, args, slow ? 900_000 : 120_000);
       let message = clean(result.ok ? result.message : result.error);
       if (!result.ok && ["apply", "rollback", "sync"].includes(input.action)) {
@@ -97,6 +122,24 @@ export function createTools(run: Run | null, processes: Processes) {
       const seen = job;
       last = await rows();
       return { available: true, tools: last, job: seen };
+    },
+    /** DTM が起動方法を書き換えた MCP の名前。 */
+    async launcherNames() {
+      return run ? (await launchers()).map((m) => m.serverName) : [];
+    },
+    /** 一覧に加える。実ファイルと Devin の設定は変えない。 */
+    async add({ kind, name, path }: { kind: "cli" | "mcp"; name: string; path: string }) {
+      if (!run) throw Error("Devin Tool Manager がありません");
+      if (starting || job?.running) throw Error("別の操作が実行中です");
+      if (kind === "cli" && !(isAbsolute(path) && existsSync(path) && statSync(path).isFile())) throw Error("実行ファイルの絶対パスを指定してください");
+      starting = true;
+      try {
+        const result = await json(run, kind === "cli" ? ["add-cli", name, path] : ["register-mcp", name]);
+        if (result.ok === false) throw Error(clean(result.error));
+        return { message: clean(result.message) || "登録しました" };
+      } finally {
+        starting = false;
+      }
     },
     /** 画面が見た版と今の版が同じ時だけ始める。更新は時間がかかるので、結果は list で受け取る。 */
     async start(input: ActionInput) {
