@@ -1,0 +1,6 @@
+{
+  "id": "paseo-devin-environment",
+  "name": "Devin Environment",
+  "requirements": { "paseo": ">=0.23.0 <0.24.0" },
+  "description": "Devin CLI の Rules、Skills、MCP、Hooks を確認・編集し、問題を診断する。会話ごとの読込状況も表示する。"
+}
