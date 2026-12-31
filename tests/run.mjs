@@ -100,6 +100,12 @@ if (devinSession) {
   assert.deepEqual(calls, ["plugins install --local --yes owner/repo", "plugins update demo", "plugins remove --local demo"]);
   const listed = await plugins.list();
   assert.doesNotMatch(listed.out + listed.job.message, /abc123secret|\x1b/);
+  let out = "Error: io error: symlinking C:\\x\\local: privilege not held. (os error 1314)";
+  const failing = createPlugins(async () => ({ ok: false, out }));
+  const message = async () => { failing.start({ action: "install", target: join(tmp, "plug") }); await new Promise((r) => setTimeout(r, 10)); return (await failing.list()).job.message; };
+  assert.match(await message(), /^この PC ではフォルダーを指定した導入ができません[\s\S]*os error 1314/);
+  out = "Error: fetch failed";
+  assert.equal(await message(), out);
   console.log("PASS plugins: sources, local only, no force, redacted");
 }
 {

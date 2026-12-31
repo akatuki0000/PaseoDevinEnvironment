@@ -14,6 +14,9 @@ export function validSource(source: string) {
   if (/^(https:\/\/|ssh:\/\/git@|git@)[^\s@]+(#[\w./-]+)?$/.test(source.replace(/^ssh:\/\/git@/, "https://").replace(/^git@/, "https://"))) return true;
   return isAbsolute(source);
 }
+// フォルダーを指定した導入で、Devin はリンクを作る。Windows はその権限がないと os error 1314 を返す。
+const NO_SYMLINK = "この PC ではフォルダーを指定した導入ができません（Windows でシンボリックリンクを作る権限がないため）。代わりに owner/repo か git の URL を指定してください。";
+const explain = (out: string) => (/symlinking[\s\S]*os error 1314/.test(out) ? NO_SYMLINK + "\n\n" + clean(out) : clean(out));
 const clean = (s: string) => hideSecrets(s.replace(/\x1b\[[0-9;]*m/g, "")).trim().slice(0, 6000);
 
 export function createPlugins(devin: Devin) {
@@ -36,7 +39,7 @@ export function createPlugins(devin: Devin) {
       const args = action === "install" ? ["plugins", "install", "--local", "--yes", target] : action === "remove" ? ["plugins", "remove", "--local", target] : ["plugins", "update", target];
       job = { action, target, running: true, ok: false, message: "" };
       void devin(args, 600_000).then(
-        (r) => (job = { action, target, running: false, ok: r.ok, message: clean(r.out) }),
+        (r) => (job = { action, target, running: false, ok: r.ok, message: r.ok ? clean(r.out) : explain(r.out) }),
         () => (job = { action, target, running: false, ok: false, message: "Devin を実行できませんでした" }),
       );
       return { started: true };
